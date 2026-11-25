@@ -57,3 +57,53 @@ API, check every SCE return value, and close the pad/terminate pad services on
 shutdown. Exact initialization parameters and available structures depend on the
 installed Prospero SDK and should be verified against that SDK before enabling
 `PLATFORM_PROSPERO`.
+
+## Terminal demos
+
+When the program starts, choose `1` for the save-game controller test, `2` for
+the input handling test, or `0` to quit. Press B/Circle in either controller
+test to return to the menu. The input handling test reports button press and
+release events and lists currently held buttons; hold A/Cross to test vibration.
+
+## Save system
+
+The shared save API is declared in `src/save/SaveSystemAPI.h` and implemented for
+Windows in `src/save/SaveSystem.cpp`. Call `Initialize()` before using it and
+`Shutdown()` when finished. Save names are restricted to ASCII letters, digits,
+`_`, and `-` (up to 64 characters); files are stored under
+`%LOCALAPPDATA%\CourseDevProject\Saves`.
+
+`Save()` accepts a non-owning byte buffer. The Windows backend writes a versioned
+header and checksum to a new temporary file, flushes it, and only then promotes it
+to the primary save. The previous verified primary becomes `.bak`. Loads validate
+the header, size, and checksum; if the primary is missing, unreadable, or corrupt,
+the backend loads the backup and attempts to restore the primary. A missing save
+returns an invalid `SaveFile`; call `SaveSystem::Free()` for every valid buffer
+returned by `Load()`.
+
+### PS5 backend preparation
+
+`PLATFORM_PROSPERO` is deliberately not implemented by the Windows backend. The
+console implementation must use the installed Prospero SDK's save-data mount,
+save/load, and backup/rollback APIs; the Windows temporary-file strategy must not
+be substituted for the native save feature. The backend should follow this
+platform-neutral flow (SDK type and function names vary with SDK version):
+
+```cpp
+// Initialize: initialize the required user/save-data services and check each result.
+// Save:
+//   1. Mount the active user's save-data slot with the SDK save-data API.
+//   2. Use the SDK save-data backup/rollback operation to protect the last good save.
+//   3. Write the supplied bytes with the native save-data save operation.
+//   4. Unmount, checking the result on every path.
+// Load:
+//   1. Mount and load the slot into a bounded buffer.
+//   2. If loading/validation fails, use the SDK backup/rollback restore operation.
+//   3. Retry the load, then unmount and return the loaded bytes.
+```
+
+Keep the SDK adapter in the `PLATFORM_PROSPERO` branch of `SaveSystem.cpp` (or a
+separate platform-specific source selected by Premake). Confirm exact SDK names,
+structures, mount flags, buffer sizing, and rollback semantics against the
+installed PS5 SDK before enabling that build. Every SDK error must be reported;
+an absent or unrecoverable save should return an invalid `SaveFile`, not crash.
