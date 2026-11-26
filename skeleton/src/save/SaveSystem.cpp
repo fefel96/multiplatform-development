@@ -10,13 +10,44 @@
 #endif
 #include <Windows.h>
 #elif defined(PLATFORM_PROSPERO)
-#error "The Prospero save backend is not implemented yet. See the PS5 preparation notes in README.md."
+#include <save_data.h>
+#include <user_service.h>
+#include <kernel.h>
+#include <_fs.h>
 #else
 #error "SaveSystem requires either PLATFORM_WINDOWS or PLATFORM_PROSPERO."
 #endif
 
 namespace
 {
+#if defined(PLATFORM_PROSPERO)
+	const size_t MAX_SAVE_SIZE = 64u * 1024u * 1024u;
+
+	bool IsValidSaveName( const char* name )
+	{
+		if ( name == nullptr || name[0] == '\0' ) return false;
+		size_t length = 0u;
+		for ( const unsigned char* c = reinterpret_cast<const unsigned char*>( name ); *c != '\0'; ++c )
+		{
+			if ( ++length > 64u ) return false;
+			if ( !( ( *c >= 'a' && *c <= 'z' ) || ( *c >= 'A' && *c <= 'Z' ) || ( *c >= '0' && *c <= '9' ) || *c == '_' || *c == '-' ) ) return false;
+		}
+		return true;
+	}
+
+	void MakeDirectoryName( const char* name, SceSaveDataDirName& dirName )
+	{
+		uint32_t hash = 2166136261u;
+		for ( const unsigned char* c = reinterpret_cast<const unsigned char*>( name ); *c != '\0'; ++c )
+			hash = ( hash ^ *c ) * 16777619u;
+		std::snprintf( dirName.data, sizeof( dirName.data ), "mmp_%08x", static_cast<unsigned int>( hash ) );
+	}
+
+	void MakeFileName( const char* name, char* path, size_t pathSize )
+	{
+		std::snprintf( path, pathSize, "%s.sav", name );
+	}
+#endif
 #if defined(PLATFORM_WINDOWS)
 	const size_t SAVE_HEADER_SIZE = 24u;
 	const size_t MAX_SAVE_SIZE = 64u * 1024u * 1024u;
@@ -354,6 +385,11 @@ struct SaveData::SaveSystem::PlatformState
 {
 #if defined(PLATFORM_WINDOWS)
 	std::wstring saveDirectory;
+#elif defined(PLATFORM_PROSPERO)
+	SceUserServiceUserId userId;
+	SceSaveDataTransactionResourceId transaction;
+	bool userInitialized;
+	bool saveInitialized;
 #endif
 	bool initialized = false;
 };
@@ -361,6 +397,15 @@ struct SaveData::SaveSystem::PlatformState
 SaveData::SaveSystem::SaveSystem()
 	: m_platformState( new ( std::nothrow ) PlatformState() )
 {
+#if defined(PLATFORM_PROSPERO)
+	if ( m_platformState != nullptr )
+	{
+		m_platformState->userId = SCE_USER_SERVICE_USER_ID_INVALID;
+		m_platformState->transaction = SCE_SAVE_DATA_TRANSACTION_RESOURCE_ID_INVALID;
+		m_platformState->userInitialized = false;
+		m_platformState->saveInitialized = false;
+	}
+#endif
 }
 
 SaveData::SaveSystem::~SaveSystem()
@@ -376,45 +421,36 @@ bool SaveData::SaveSystem::Initialize()
 		std::fprintf( stderr, "Could not allocate save-system platform state.\n" );
 		return false;
 	}
-	if ( m_platformState->initialized )
-	{
-		return true;
-	}
+	if ( m_platformState->initialized ) return true;
 
 #if defined(PLATFORM_WINDOWS)
 	const DWORD requiredSize = GetEnvironmentVariableW( L"LOCALAPPDATA", nullptr, 0 );
-	if ( requiredSize == 0u )
-	{
-		LogWindowsError( "Reading LOCALAPPDATA", GetLastError() );
-		return false;
-	}
-
+	if ( requiredSize == 0u ) { LogWindowsError( "Reading LOCALAPPDATA", GetLastError() ); return false; }
 	std::wstring localAppData( requiredSize, L'\0' );
 	const DWORD copiedSize = GetEnvironmentVariableW( L"LOCALAPPDATA", &localAppData[0], requiredSize );
-	if ( copiedSize == 0u || copiedSize >= requiredSize )
-	{
-		LogWindowsError( "Reading LOCALAPPDATA", GetLastError() );
-		return false;
-	}
+	if ( copiedSize == 0u || copiedSize >= requiredSize ) { LogWindowsError( "Reading LOCALAPPDATA", GetLastError() ); return false; }
 	localAppData.resize( copiedSize );
-
 	std::wstring applicationDirectory = localAppData + L"\\CourseDevProject";
-	if ( !CreateDirectoryW( applicationDirectory.c_str(), nullptr )
-		&& GetLastError() != ERROR_ALREADY_EXISTS )
-	{
-		LogWindowsError( "Creating save directory", GetLastError() );
-		return false;
-	}
-
+	if ( !CreateDirectoryW( applicationDirectory.c_str(), nullptr ) && GetLastError() != ERROR_ALREADY_EXISTS ) { LogWindowsError( "Creating save directory", GetLastError() ); return false; }
 	m_platformState->saveDirectory = applicationDirectory + L"\\Saves";
-	if ( !CreateDirectoryW( m_platformState->saveDirectory.c_str(), nullptr )
-		&& GetLastError() != ERROR_ALREADY_EXISTS )
-	{
-		LogWindowsError( "Creating save directory", GetLastError() );
-		m_platformState->saveDirectory.clear();
-		return false;
-	}
-
+	if ( !CreateDirectoryW( m_platformState->saveDirectory.c_str(), nullptr ) && GetLastError() != ERROR_ALREADY_EXISTS )
+	{ LogWindowsError( "Creating save directory", GetLastError() ); m_platformState->saveDirectory.clear(); return false; }
+	m_platformState->initialized = true;
+	return true;
+#elif defined(PLATFORM_PROSPERO)
+	SceUserServiceInitializeParams userParams = {};
+	int32_t result = sceUserServiceInitialize( &userParams );
+	if ( result < 0 ) { std::fprintf( stderr, "sceUserServiceInitialize failed with 0x%08x.\n", static_cast<unsigned int>( result ) ); return false; }
+	m_platformState->userInitialized = true;
+	result = sceUserServiceGetInitialUser( &m_platformState->userId );
+	if ( result < 0 || m_platformState->userId == SCE_USER_SERVICE_USER_ID_INVALID )
+	{ std::fprintf( stderr, "Could not obtain initial PS5 user.\n" ); return false; }
+	result = sceSaveDataInitialize3( nullptr );
+	if ( result < 0 ) { std::fprintf( stderr, "sceSaveDataInitialize3 failed with 0x%08x.\n", static_cast<unsigned int>( result ) ); return false; }
+	m_platformState->saveInitialized = true;
+	const int32_t transaction = sceSaveDataCreateTransactionResource( 0u );
+	if ( transaction < 0 ) { std::fprintf( stderr, "sceSaveDataCreateTransactionResource failed with 0x%08x.\n", static_cast<unsigned int>( transaction ) ); return false; }
+	m_platformState->transaction = static_cast<SceSaveDataTransactionResourceId>( transaction );
 	m_platformState->initialized = true;
 	return true;
 #else
@@ -428,6 +464,16 @@ void SaveData::SaveSystem::Shutdown()
 	{
 #if defined(PLATFORM_WINDOWS)
 		m_platformState->saveDirectory.clear();
+#elif defined(PLATFORM_PROSPERO)
+		if ( m_platformState->transaction != SCE_SAVE_DATA_TRANSACTION_RESOURCE_ID_INVALID )
+		{
+			sceSaveDataDeleteTransactionResource( m_platformState->transaction );
+			m_platformState->transaction = SCE_SAVE_DATA_TRANSACTION_RESOURCE_ID_INVALID;
+		}
+		if ( m_platformState->saveInitialized ) sceSaveDataTerminate();
+		if ( m_platformState->userInitialized ) sceUserServiceTerminate();
+		m_platformState->saveInitialized = false;
+		m_platformState->userInitialized = false;
 #endif
 		m_platformState->initialized = false;
 	}
@@ -487,10 +533,53 @@ bool SaveData::SaveSystem::Save( const SaveFile& save, const char* name )
 	}
 
 	return true;
+#elif defined(PLATFORM_PROSPERO)
+	if ( m_platformState == nullptr || !m_platformState->initialized ) { std::fprintf( stderr, "SaveSystem::Save called before Initialize.\n" ); return false; }
+	if ( !IsValidSaveName( name ) || !save.IsValid() || save.length > MAX_SAVE_SIZE ) return false;
+
+	SceSaveDataDirName dirName = {};
+	MakeDirectoryName( name, dirName );
+	SceSaveDataMount3 mount = {};
+	mount.userId = m_platformState->userId;
+	mount.dirName = &dirName;
+	mount.blocks = SCE_SAVE_DATA_BLOCKS_MIN3;
+	mount.systemBlocks = SCE_SAVE_DATA_SYSTEM_BLOCKS_EQUAL_TO_BLOCKS;
+	mount.mountMode = SCE_SAVE_DATA_MOUNT_MODE_CREATE2;
+	mount.resource = m_platformState->transaction;
+	SceSaveDataMountResult mountResult = {};
+	int32_t result = sceSaveDataMount3( &mount, &mountResult );
+	if ( result < 0 ) { std::fprintf( stderr, "sceSaveDataMount3 failed with 0x%08x.\n", static_cast<unsigned int>( result ) ); return false; }
+
+	SceSaveDataPrepareParam prepare = {};
+	prepare.resource = m_platformState->transaction;
+	prepare.prepareMode = SCE_SAVE_DATA_PREPARE_MODE_ENABLE_CANCEL;
+	result = sceSaveDataPrepare( &mountResult.mountPoint, &prepare );
+	if ( result < 0 ) { std::fprintf( stderr, "sceSaveDataPrepare failed with 0x%08x.\n", static_cast<unsigned int>( result ) ); sceSaveDataUmount2( SCE_SAVE_DATA_UMOUNT_MODE_CANCEL, &mountResult.mountPoint ); return false; }
+
+	char path[256];
+	char fileName[128];
+	MakeFileName( name, fileName, sizeof( fileName ) );
+	std::snprintf( path, sizeof( path ), "%s/%s", mountResult.mountPoint.data, fileName );
+	FILE* file = std::fopen( path, "wb" );
+	bool success = file != nullptr;
+	if ( success && std::fwrite( save.data, 1u, save.length, file ) != save.length ) success = false;
+	if ( file != nullptr ) std::fclose( file );
+
+	if ( success )
+	{
+		SceSaveDataCommitParam commit = {};
+		commit.resource = m_platformState->transaction;
+		commit.commitMode = SCE_SAVE_DATA_COMMIT_MODE_DEFAULT;
+		result = sceSaveDataCommit( &commit );
+		if ( result < 0 ) { std::fprintf( stderr, "sceSaveDataCommit failed with 0x%08x.\n", static_cast<unsigned int>( result ) ); success = false; }
+	}
+
+	const SceSaveDataUmountMode umountMode = success ? SCE_SAVE_DATA_UMOUNT_MODE_COMMIT : SCE_SAVE_DATA_UMOUNT_MODE_CANCEL;
+	const int32_t umountResult = sceSaveDataUmount2( umountMode, &mountResult.mountPoint );
+	if ( umountResult < 0 ) { std::fprintf( stderr, "sceSaveDataUmount2 failed with 0x%08x.\n", static_cast<unsigned int>( umountResult ) ); return false; }
+	return success;
 #else
-	(void)save;
-	(void)name;
-	return false;
+	(void)save; (void)name; return false;
 #endif
 }
 
@@ -551,9 +640,43 @@ SaveData::SaveFile SaveData::SaveSystem::Load( const char* name )
 	}
 
 	return save;
-#else
-	(void)name;
+#elif defined(PLATFORM_PROSPERO)
+	if ( m_platformState == nullptr || !m_platformState->initialized ) return invalidSave;
+	if ( !IsValidSaveName( name ) ) return invalidSave;
+	SceSaveDataDirName dirName = {};
+	MakeDirectoryName( name, dirName );
+	SceSaveDataMount3 mount = {};
+	mount.userId = m_platformState->userId;
+	mount.dirName = &dirName;
+	mount.blocks = SCE_SAVE_DATA_BLOCKS_MIN3;
+	mount.systemBlocks = SCE_SAVE_DATA_SYSTEM_BLOCKS_EQUAL_TO_BLOCKS;
+	mount.mountMode = SCE_SAVE_DATA_MOUNT_MODE_RDONLY;
+	mount.resource = SCE_SAVE_DATA_TRANSACTION_RESOURCE_ID_INVALID;
+	SceSaveDataMountResult mountResult = {};
+	const int32_t result = sceSaveDataMount3( &mount, &mountResult );
+	if ( result < 0 ) return invalidSave;
+
+	char path[256];
+	char fileName[128];
+	MakeFileName( name, fileName, sizeof( fileName ) );
+	std::snprintf( path, sizeof( path ), "%s/%s", mountResult.mountPoint.data, fileName );
+	FILE* file = std::fopen( path, "rb" );
+	if ( file == nullptr ) { sceSaveDataUmount2( SCE_SAVE_DATA_UMOUNT_MODE_DEFAULT, &mountResult.mountPoint ); return invalidSave; }
+	std::fseek( file, 0, SEEK_END );
+	const long fileSize = std::ftell( file );
+	std::rewind( file );
+	if ( fileSize <= 0L || static_cast<size_t>( fileSize ) > MAX_SAVE_SIZE ) { std::fclose( file ); sceSaveDataUmount2( SCE_SAVE_DATA_UMOUNT_MODE_DEFAULT, &mountResult.mountPoint ); return invalidSave; }
+	byte* data = new ( std::nothrow ) byte[static_cast<size_t>( fileSize )];
+	if ( data == nullptr ) { std::fclose( file ); sceSaveDataUmount2( SCE_SAVE_DATA_UMOUNT_MODE_DEFAULT, &mountResult.mountPoint ); return invalidSave; }
+	const size_t readSize = std::fread( data, 1u, static_cast<size_t>( fileSize ), file );
+	std::fclose( file );
+	sceSaveDataUmount2( SCE_SAVE_DATA_UMOUNT_MODE_DEFAULT, &mountResult.mountPoint );
+	if ( readSize != static_cast<size_t>( fileSize ) ) { delete[] data; return invalidSave; }
+	invalidSave.data = data;
+	invalidSave.length = readSize;
 	return invalidSave;
+#else
+	(void)name; return invalidSave;
 #endif
 }
 

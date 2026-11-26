@@ -33,30 +33,14 @@ release for that frame. Unexpected XInput errors are printed to `stderr`; vibrat
 is skipped while disconnected, and values are clamped to the native 16-bit motor
 range.
 
-### PS5 / DualSense preparation
+### PS5 / DualSense implementation
 
-The `PLATFORM_PROSPERO` implementation is intentionally not enabled yet: its build
-stops with an explicit error rather than silently returning empty input. The native
-adapter should use the PS5 SDK's `<pad.h>` and follow this lifecycle:
-
-```cpp
-scePadInit();
-ScePadHandle handle = scePadOpen(userId, SCE_PAD_PORT_TYPE_STANDARD, 0, nullptr);
-ScePadData data = {};
-scePadReadState(handle, &data);
-// Map SCE_PAD_BUTTON_CROSS/CIRCLE/SQUARE/TRIANGLE, the D-pad, and L1/R1
-// in the same shared button mask used by the Windows adapter.
-ScePadVibrationParam vibration = {};
-// Set both motor intensities, then call scePadSetVibration(handle, &vibration).
-scePadClose(handle);
-scePadTerm();
-```
-
-The PS5 adapter must also initialize/obtain the active user through the user-service
-API, check every SCE return value, and close the pad/terminate pad services on
-shutdown. Exact initialization parameters and available structures depend on the
-installed Prospero SDK and should be verified against that SDK before enabling
-`PLATFORM_PROSPERO`.
+The `PLATFORM_PROSPERO` implementation initializes UserService, obtains the initial
+user, initializes libpad, and opens the active user's standard controller. `Update()`
+reads `ScePadData` and maps Triangle/Cross/Square/Circle, the D-pad, and L1/R1 into
+the shared button mask. SDK failures are printed to `stderr`. `ApplyVibrationEffect()`
+clamps the requested value to 0-255 and writes the same value to both DualSense motors
+through `scePadSetVibration()`. Destruction closes the pad and terminates UserService.
 
 ## Terminal demos
 
@@ -107,3 +91,13 @@ separate platform-specific source selected by Premake). Confirm exact SDK names,
 structures, mount flags, buffer sizing, and rollback semantics against the
 installed PS5 SDK before enabling that build. Every SDK error must be reported;
 an absent or unrecoverable save should return an invalid `SaveFile`, not crash.
+
+### PS5 save-data implementation
+
+The `PLATFORM_PROSPERO` backend initializes UserService and SaveData, obtains the
+initial PS5 user, creates a save-data transaction resource, and uses
+`sceSaveDataMount3()` to mount a hashed save-directory name for each public save
+name. Saving prepares a transaction, writes one native save file, commits the
+transaction, and commits or cancels the mount update. Loading mounts the same
+directory read-only and copies a bounded file into the owned `SaveFile` buffer.
+Missing or invalid saves return an invalid `SaveFile`, and SDK errors are logged.

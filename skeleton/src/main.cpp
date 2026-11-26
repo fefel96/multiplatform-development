@@ -13,8 +13,7 @@
 #endif
 #include <Windows.h>
 #elif defined(PLATFORM_PROSPERO)
-// TODO(PS5): include the appropriate Prospero kernel/thread header and use
-// sceKernelUsleep(1000) (or the SDK-approved frame wait) below.
+#include <kernel.h>
 #endif
 
 namespace
@@ -61,7 +60,7 @@ namespace
 #if defined(PLATFORM_WINDOWS)
         Sleep(1);
 #elif defined(PLATFORM_PROSPERO)
-        // TODO(PS5): sceKernelUsleep(1000);
+        sceKernelUsleep(1000);
 #endif
     }
 
@@ -204,21 +203,39 @@ namespace
 
         InputSystem input;
         std::printf("\nInput handling test\n");
-        std::printf("Available buttons: Y/Triangle, A/Cross, X/Square, B/Circle,\n");
-        std::printf("                   D-pad Up/Down/Left/Right, LB/L1, RB/R1\n");
-        std::printf("Hold A/Cross to test vibration; press B/Circle to return to the menu.\n\n");
+        std::printf("Hold A/Cross to test vibration; press B/Circle to return to the menu.\n");
 
+#if defined(PLATFORM_PROSPERO)
+        bool shouldReturnToMenu = false;
+        while (!shouldReturnToMenu)
+        {
+            input.Update();
+            for (size_t i = 0; i < buttonCount; ++i)
+            {
+                const bool current = input.QueryGamepadButtonState(buttons[i], Input::InputAction::BUTTON_HOLD);
+                if (current != previousButtonStates[i])
+                {
+                    std::printf("%s: %s\n", buttonNames[i], current ? "ON" : "OFF");
+                    std::fflush(stdout);
+                    previousButtonStates[i] = current;
+                }
+            }
+            if (input.QueryGamepadButtonState(Input::GamepadButtons::FACE_BUTTON_DOWN, Input::InputAction::BUTTON_HOLD))
+                input.ApplyVibrationEffect(20000);
+            else
+                input.ApplyVibrationEffect(0);
+            if (input.QueryGamepadButtonState(Input::GamepadButtons::FACE_BUTTON_RIGHT, Input::InputAction::BUTTON_PRESSED))
+                shouldReturnToMenu = true;
+            SleepForNextUpdate();
+        }
+#else
         HANDLE console = GetStdHandle(STD_OUTPUT_HANDLE);
         if (console == INVALID_HANDLE_VALUE || console == nullptr)
         {
             std::fprintf(stderr, "Could not access the console output handle.\n");
             return;
         }
-
-        for (size_t i = 0; i < buttonCount; ++i)
-        {
-            std::printf("%s: OFF\n", buttonNames[i]);
-        }
+        for (size_t i = 0; i < buttonCount; ++i) std::printf("%s: OFF\n", buttonNames[i]);
         std::fflush(stdout);
 
         CONSOLE_SCREEN_BUFFER_INFO consoleInfo = {};
@@ -227,69 +244,48 @@ namespace
             std::fprintf(stderr, "Could not read the console screen position.\n");
             return;
         }
-        if (static_cast<int>(consoleInfo.dwCursorPosition.Y) < static_cast<int>(buttonCount))
+        const int firstButtonRow = static_cast<int>(consoleInfo.dwCursorPosition.Y) - static_cast<int>(buttonCount);
+        if (firstButtonRow < 0)
         {
             std::fprintf(stderr, "The console is too small to display button states.\n");
             return;
         }
-
-        COORD buttonStatePositions[sizeof(buttons) / sizeof(buttons[0])] = {};
-        const int firstButtonRow = static_cast<int>(consoleInfo.dwCursorPosition.Y)
-            - static_cast<int>(buttonCount);
+        COORD positions[sizeof(buttons) / sizeof(buttons[0])] = {};
         for (size_t i = 0; i < buttonCount; ++i)
         {
-            buttonStatePositions[i].X = static_cast<SHORT>(std::strlen(buttonNames[i]) + 2);
-            buttonStatePositions[i].Y = static_cast<SHORT>(firstButtonRow + static_cast<int>(i));
+            positions[i].X = static_cast<SHORT>(std::strlen(buttonNames[i]) + 2);
+            positions[i].Y = static_cast<SHORT>(firstButtonRow + static_cast<int>(i));
         }
 
         bool shouldReturnToMenu = false;
         while (!shouldReturnToMenu)
         {
             input.Update();
-
-            bool currentButtonStates[sizeof(buttons) / sizeof(buttons[0])] = {};
             for (size_t i = 0; i < buttonCount; ++i)
             {
-                currentButtonStates[i] = input.QueryGamepadButtonState(
-                    buttons[i], Input::InputAction::BUTTON_HOLD);
-                if (currentButtonStates[i] != previousButtonStates[i])
+                const bool current = input.QueryGamepadButtonState(buttons[i], Input::InputAction::BUTTON_HOLD);
+                if (current != previousButtonStates[i])
                 {
-                    const char* const stateText = currentButtonStates[i] ? "ON " : "OFF";
-                    DWORD charactersWritten = 0;
-                    if (!WriteConsoleOutputCharacterA(
-                        console, stateText, 3, buttonStatePositions[i], &charactersWritten)
-                        || charactersWritten != 3)
+                    const char* text = current ? "ON " : "OFF";
+                    DWORD written = 0;
+                    if (!WriteConsoleOutputCharacterA(console, text, 3, positions[i], &written) || written != 3)
                     {
-                        std::fprintf(stderr, "Could not update the %s button state.\n",
-                            buttonNames[i]);
+                        std::fprintf(stderr, "Could not update the %s button state.\n", buttonNames[i]);
                         shouldReturnToMenu = true;
                         break;
                     }
-                    previousButtonStates[i] = currentButtonStates[i];
+                    previousButtonStates[i] = current;
                 }
             }
-
-            if (input.QueryGamepadButtonState(
-                Input::GamepadButtons::FACE_BUTTON_DOWN,
-                Input::InputAction::BUTTON_HOLD))
-            {
+            if (input.QueryGamepadButtonState(Input::GamepadButtons::FACE_BUTTON_DOWN, Input::InputAction::BUTTON_HOLD))
                 input.ApplyVibrationEffect(20000);
-            }
             else
-            {
                 input.ApplyVibrationEffect(0);
-            }
-
-            if (input.QueryGamepadButtonState(
-                Input::GamepadButtons::FACE_BUTTON_RIGHT,
-                Input::InputAction::BUTTON_PRESSED))
-            {
+            if (input.QueryGamepadButtonState(Input::GamepadButtons::FACE_BUTTON_RIGHT, Input::InputAction::BUTTON_PRESSED))
                 shouldReturnToMenu = true;
-            }
-
             SleepForNextUpdate();
         }
-
+#endif
         input.ApplyVibrationEffect(0);
     }
 }

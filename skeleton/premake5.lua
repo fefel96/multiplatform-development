@@ -23,6 +23,11 @@ project "CourseDevProject"
     warnings "Extra"
     flags { "FatalWarnings" }
 
+    if os.isdir("./include") then
+        includedirs { "./include" }
+        files { "./include/**.h" }
+    end
+
 filter "configurations:Debug"
     symbols "On"
     optimize "Off"
@@ -38,8 +43,54 @@ filter "platforms:x64"
     architecture "x86_64"
     defines { "PLATFORM_WINDOWS" }
 
+    if os.isdir("./lib/x64/Debug") or os.isdir("./lib/x64/Release") then
+        libdirs { "./lib/x64/%{cfg.buildcfg}" }
+    end
+
+    if os.isdir("./src/imgui/win") then
+        files { "./src/imgui/win/*.cpp" }
+        includedirs { "./src/imgui/win" }
+    end
+
+    if os.isfile("./lib/x64/Debug/devapp-lib.lib") or os.isfile("./lib/x64/Release/devapp-lib.lib") then
+        links { "devapp-lib" }
+    end
+
+    links { "xinput" }
+
 filter "platforms:Prospero"
     system "prospero"
+    toolset "clang"
+    cppdialect "C++20"
     defines { "PLATFORM_PROSPERO" }
+
+    local prosperoSdk = os.getenv("SCE_PROSPERO_SDK_DIR")
+    if prosperoSdk and prosperoSdk ~= "" then
+        includedirs {
+            prosperoSdk .. "/host_tools/lib/clang/include",
+            prosperoSdk .. "/target/include",
+            prosperoSdk .. "/target/include/_cxxvers/facade",
+            prosperoSdk .. "/target/include/_cxxvers/v2",
+            prosperoSdk .. "/target/include_common",
+            prosperoSdk .. "/host_tools/include"
+        }
+        libdirs { prosperoSdk .. "/target/lib" }
+    end
+
+    if os.isdir("./lib/prospero/Debug") or os.isdir("./lib/prospero/Release") then
+        libdirs { "./lib/prospero/%{cfg.buildcfg}" }
+        links { "devapp-lib_stub_weak" }
+    end
+
+    links {
+        "ScePad_stub_weak",
+        "SceUserService_stub_weak",
+        "SceSaveData_stub_weak"
+    }
+
+    if os.isdir("./src/imgui/prospero") then
+        files { "./src/imgui/prospero/*.cpp" }
+        includedirs { "./src/imgui/prospero" }
+    end
 
 filter {}
