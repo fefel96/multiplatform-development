@@ -2,9 +2,10 @@ require "premake-ps5"
 
 newaction {
     trigger = "clean",
-    description = "Remove generated workspace files",
+    description = "Remove generated workspace and build files",
     execute = function()
         os.execute('cmd /c "if exist workspaces rmdir /s /q workspaces"')
+        os.execute('cmd /c "if exist build rmdir /s /q build"')
     end
 }
 
