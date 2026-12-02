@@ -1,6 +1,7 @@
 #include "SaveSystemAPI.h"
 
 #include <cstdio>
+#include <cstring>
 #include <new>
 #include <string>
 
@@ -38,7 +39,8 @@ namespace
 	void MakeDirectoryName( const char* name, SceSaveDataDirName& dirName )
 	{
 		(void)name;
-		std::snprintf( dirName.data, sizeof( dirName.data ), "mmp_player_save" );
+		std::memset( dirName.data, 0, sizeof( dirName.data ) );
+		std::snprintf( dirName.data, sizeof( dirName.data ), "mmpSave" );
 	}
 
 	void MakeFileName( const char* name, char* path, size_t pathSize )
@@ -436,10 +438,29 @@ bool SaveData::SaveSystem::Initialize()
 	m_platformState->initialized = true;
 	return true;
 #elif defined(PLATFORM_PROSPERO)
-	int32_t result = sceUserServiceGetInitialUser( &m_platformState->userId );
+	SceUserServiceLoginUserIdList loginUsers = {};
+	int32_t result = sceUserServiceGetLoginUserIdList( &loginUsers );
+	m_platformState->userId = SCE_USER_SERVICE_USER_ID_INVALID;
+	if ( result >= 0 )
+	{
+		for ( uint32_t i = 0u; i < SCE_USER_SERVICE_MAX_LOGIN_USERS; ++i )
+		{
+			if ( loginUsers.userId[i] != SCE_USER_SERVICE_USER_ID_INVALID )
+			{
+				m_platformState->userId = loginUsers.userId[i];
+				break;
+			}
+		}
+	}
+	if ( m_platformState->userId == SCE_USER_SERVICE_USER_ID_INVALID )
+	{
+		result = sceUserServiceGetInitialUser( &m_platformState->userId );
+	}
 	m_platformState->userInitialized = false;
-	if ( result < 0 || m_platformState->userId == SCE_USER_SERVICE_USER_ID_INVALID )
-	{ std::fprintf( stderr, "Could not obtain initial PS5 user.\n" ); return false; }
+	if ( m_platformState->userId == SCE_USER_SERVICE_USER_ID_INVALID )
+	{ std::fprintf( stderr, "Could not obtain an active PS5 user.\n" ); return false; }
+	std::fprintf( stderr, "Prospero save user ID: %d\n", static_cast<int>( m_platformState->userId ) );
+
 	result = sceSaveDataInitialize3( nullptr );
 	if ( result < 0 ) { std::fprintf( stderr, "sceSaveDataInitialize3 failed with 0x%08x.\n", static_cast<unsigned int>( result ) ); return false; }
 	m_platformState->saveInitialized = true;
@@ -542,7 +563,11 @@ bool SaveData::SaveSystem::Save( const SaveFile& save, const char* name )
 	mount.resource = m_platformState->transaction;
 	SceSaveDataMountResult mountResult = {};
 	int32_t result = sceSaveDataMount3( &mount, &mountResult );
-	if ( result < 0 ) { std::fprintf( stderr, "sceSaveDataMount3 failed with 0x%08x.\n", static_cast<unsigned int>( result ) ); return false; }
+	if ( result < 0 )
+	{
+		std::fprintf( stderr, "sceSaveDataMount3(SAVE) failed with 0x%08x for user %d; dirName='%s'.\n", static_cast<unsigned int>( result ), static_cast<int>( mount.userId ), dirName.data );
+		return false;
+	}
 
 	SceSaveDataPrepareParam prepare = {};
 	prepare.resource = m_platformState->transaction;
@@ -648,7 +673,11 @@ SaveData::SaveFile SaveData::SaveSystem::Load( const char* name )
 	mount.resource = SCE_SAVE_DATA_TRANSACTION_RESOURCE_ID_INVALID;
 	SceSaveDataMountResult mountResult = {};
 	const int32_t result = sceSaveDataMount3( &mount, &mountResult );
-	if ( result < 0 ) return invalidSave;
+	if ( result < 0 )
+	{
+		std::fprintf( stderr, "sceSaveDataMount3(LOAD) failed with 0x%08x for user %d; dirName='%s'.\n", static_cast<unsigned int>( result ), static_cast<int>( mount.userId ), dirName.data );
+		return invalidSave;
+	}
 
 	char path[256];
 	char fileName[128];
