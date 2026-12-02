@@ -108,20 +108,10 @@ InputSystem::InputSystem()
 	m_platformState->padInitialized = false;
 	m_platformState->userInitialized = false;
 
-	SceUserServiceInitializeParams userParams = {};
-	const int32_t userResult = sceUserServiceInitialize( &userParams );
-	if ( userResult < 0 )
+	const int32_t initialResult = sceUserServiceGetInitialUser( &m_platformState->userId );
+	if ( initialResult < 0 )
 	{
-		std::fprintf( stderr, "sceUserServiceInitialize failed with 0x%08x.\n", static_cast<unsigned int>( userResult ) );
-	}
-	else
-	{
-		m_platformState->userInitialized = true;
-		const int32_t initialResult = sceUserServiceGetInitialUser( &m_platformState->userId );
-		if ( initialResult < 0 )
-		{
-			std::fprintf( stderr, "sceUserServiceGetInitialUser failed with 0x%08x.\n", static_cast<unsigned int>( initialResult ) );
-		}
+		std::fprintf( stderr, "sceUserServiceGetInitialUser failed with 0x%08x.\n", static_cast<unsigned int>( initialResult ) );
 	}
 
 	const int padResult = scePadInit();
@@ -134,10 +124,14 @@ InputSystem::InputSystem()
 		m_platformState->padInitialized = true;
 		if ( m_platformState->userId != SCE_USER_SERVICE_USER_ID_INVALID )
 		{
-			m_platformState->padHandle = scePadOpen( m_platformState->userId, SCE_PAD_PORT_TYPE_STANDARD, 0, nullptr );
+			m_platformState->padHandle = scePadGetHandle( m_platformState->userId, SCE_PAD_PORT_TYPE_STANDARD, 0 );
 			if ( m_platformState->padHandle < 0 )
 			{
-				std::fprintf( stderr, "scePadOpen failed with 0x%08x.\n", static_cast<unsigned int>( m_platformState->padHandle ) );
+				m_platformState->padHandle = scePadOpen( m_platformState->userId, SCE_PAD_PORT_TYPE_STANDARD, 0, nullptr );
+				if ( m_platformState->padHandle < 0 )
+				{
+					std::fprintf( stderr, "scePadOpen failed with 0x%08x.\n", static_cast<unsigned int>( m_platformState->padHandle ) );
+				}
 			}
 		}
 	}
@@ -152,7 +146,6 @@ InputSystem::~InputSystem()
 	}
 #if defined(PLATFORM_PROSPERO)
 	if ( m_platformState->padHandle >= 0 ) scePadClose( m_platformState->padHandle );
-	if ( m_platformState->userInitialized ) sceUserServiceTerminate();
 #endif
 	delete m_platformState;
 }

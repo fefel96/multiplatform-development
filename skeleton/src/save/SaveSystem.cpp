@@ -37,10 +37,8 @@ namespace
 
 	void MakeDirectoryName( const char* name, SceSaveDataDirName& dirName )
 	{
-		uint32_t hash = 2166136261u;
-		for ( const unsigned char* c = reinterpret_cast<const unsigned char*>( name ); *c != '\0'; ++c )
-			hash = ( hash ^ *c ) * 16777619u;
-		std::snprintf( dirName.data, sizeof( dirName.data ), "mmp_%08x", static_cast<unsigned int>( hash ) );
+		(void)name;
+		std::snprintf( dirName.data, sizeof( dirName.data ), "mmp_player_save" );
 	}
 
 	void MakeFileName( const char* name, char* path, size_t pathSize )
@@ -438,11 +436,8 @@ bool SaveData::SaveSystem::Initialize()
 	m_platformState->initialized = true;
 	return true;
 #elif defined(PLATFORM_PROSPERO)
-	SceUserServiceInitializeParams userParams = {};
-	int32_t result = sceUserServiceInitialize( &userParams );
-	if ( result < 0 ) { std::fprintf( stderr, "sceUserServiceInitialize failed with 0x%08x.\n", static_cast<unsigned int>( result ) ); return false; }
-	m_platformState->userInitialized = true;
-	result = sceUserServiceGetInitialUser( &m_platformState->userId );
+	int32_t result = sceUserServiceGetInitialUser( &m_platformState->userId );
+	m_platformState->userInitialized = false;
 	if ( result < 0 || m_platformState->userId == SCE_USER_SERVICE_USER_ID_INVALID )
 	{ std::fprintf( stderr, "Could not obtain initial PS5 user.\n" ); return false; }
 	result = sceSaveDataInitialize3( nullptr );
@@ -471,7 +466,6 @@ void SaveData::SaveSystem::Shutdown()
 			m_platformState->transaction = SCE_SAVE_DATA_TRANSACTION_RESOURCE_ID_INVALID;
 		}
 		if ( m_platformState->saveInitialized ) sceSaveDataTerminate();
-		if ( m_platformState->userInitialized ) sceUserServiceTerminate();
 		m_platformState->saveInitialized = false;
 		m_platformState->userInitialized = false;
 #endif

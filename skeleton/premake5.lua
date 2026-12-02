@@ -18,7 +18,7 @@ workspace "CourseDevProject"
 project "CourseDevProject"
     kind "ConsoleApp"
     language "C++"
-    cppdialect "C++14"
+    cppdialect "C++20"
     files { "src/**.cpp", "src/**.h", "src/**.hpp" }
     targetdir ("build/%{cfg.platform}/bin/%{cfg.buildcfg}")
     warnings "Extra"
